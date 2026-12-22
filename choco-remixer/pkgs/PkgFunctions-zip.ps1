@@ -1,5 +1,30 @@
-﻿[Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseSingularNouns', '', Justification = 'Name of package is plural', Scope = 'Function', Target = 'Convert-sysinternals')]
+﻿# Modified by SER S.p.A. See UPSTREAM.md, section Differences.
+[Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseSingularNouns', '', Justification = 'Name of package is plural', Scope = 'Function', Target = 'Convert-sysinternals')]
 param()
+
+
+Function Convert-chezmoi ([PackageInternalizeInfo]$obj) {
+    $fullurl32 = ($obj.installScriptOrig -split "`n" | Select-String -Pattern '\s+url\s+=').tostring()
+    $url32 = ($fullurl32 -split "'" | Select-String -Pattern "http").ToString()
+    $filename32 = ($url32 -split "/" | Select-Object -Last 1).tostring()
+    $filePath32 = 'FileFullPath          = (Join-Path $toolsDir "' + $filename32 + '")'
+
+    $fullurl64 = ($obj.installScriptOrig -split "`n" | Select-String -Pattern '\s+url64bit\s+=').tostring()
+    $url64 = ($fullurl64 -split "'" | Select-String -Pattern "http").ToString()
+    $filename64 = ($url64 -split "/" | Select-Object -Last 1).tostring()
+    $filePath64 = 'FileFullPath64          = (Join-Path $toolsDir "' + $filename64 + '")'
+
+    $obj.installScriptMod = $obj.installScriptMod -replace "Install-ChocolateyZipPackage" , "Get-ChocolateyUnzip"
+    $obj.installScriptMod = $obj.installScriptMod -replace "UnzipLocation" , "Destination"
+    $obj.installScriptMod = $obj.installScriptMod -replace "= @{" , "$&`n  $filePath32`n  $filePath64"
+    $obj.installScriptMod = $obj.installScriptMod + "`n" + 'Remove-Item -Force -EA 0 -Path $toolsDir\*.zip'
+
+    $checksum32 = ($obj.installScriptOrig -split "`n" | Select-String -Pattern '\s+checksum\s+=').tostring() -split "'" | Select-Object -Last 1 -Skip 1
+    $checksum64 = ($obj.installScriptOrig -split "`n" | Select-String -Pattern '\s+checksum64\s+=').tostring() -split "'" | Select-Object -Last 1 -Skip 1
+
+    Get-FileWithCache -PackageID $obj.nuspecID -PackageVersion $obj.version -url $url32 -filename $filename32 -folder $obj.toolsDir -checksumTypeType 'sha256' -checksum $checksum32
+    Get-FileWithCache -PackageID $obj.nuspecID -PackageVersion $obj.version -url $url64 -filename $filename64 -folder $obj.toolsDir -checksumTypeType 'sha256' -checksum $checksum64
+}
 
 
 Function Convert-coretemp ([PackageInternalizeInfo]$obj) {
@@ -100,19 +125,22 @@ Function Convert-adb ([PackageInternalizeInfo]$obj) {
 }
 
 Function Convert-cinebench ([PackageInternalizeInfo]$obj) {
-    $fullurl32 = ($obj.installScriptOrig -split "`n" | Select-String -Pattern ' url ').tostring()
-    $url32 = ($fullurl32 -split "'" | Select-String -Pattern "http").tostring()
-    $filename32 = ($url32 -split "/" | Select-Object -Last 1).tostring()
-    $filePath32 = 'FileFullPath   = (Join-Path $toolsDir "' + $filename32 + '")'
+    $fullurl64 = ($obj.installScriptOrig -split "`n" | Select-String -Pattern '^\$url64 ').tostring()
+    $fullchecksum64 = ($obj.installScriptOrig -split "`n" | Select-String -Pattern '^\$checksum64 ').tostring()
+    $fullrefererUrl = ($obj.installScriptOrig -split "`n" | Select-String -Pattern '^\$referer ').tostring()
 
-    $obj.installScriptMod = $obj.installScriptMod -replace "Install-ChocolateyZipPackage" , "Get-ChocolateyUnzip"
-    $obj.installScriptMod = $obj.installScriptMod -replace "packageArgs = @{" , "$&`n  $filePath32"
-
-    $checksum32 = ($obj.installScriptOrig -split "`n" | Select-String -Pattern ' checksum ').tostring() -split "'" | Select-Object -Last 1 -Skip 1
-    $fullrefererUrl = ($obj.installScriptOrig -split "`n" | Select-String -Pattern '\$referer ').tostring()
+    $url64 = ($fullurl64 -split "'" | Select-String -Pattern "http").tostring()
+    $checksum64 = ($fullchecksum64 -split "'" | Select-String -Pattern "hex|[0-9a-f]{64}").tostring()
     $refererUrl = ($fullrefererUrl -split "'" | Select-String -Pattern "http").tostring()
 
-    Get-FileWithCache -PackageID $obj.nuspecID -PackageVersion $obj.version -url $url32 -filename $filename32 -folder $obj.toolsDir -checksum $checksum32 -checksumTypeType 'sha256' -referer $refererUrl
+    $filename64 = ($url64 -split "/" | Select-Object -Last 1).tostring()
+
+    $obj.installScriptMod = $obj.installScriptMod -replace "Install-ChocolateyZipPackage" , "Get-ChocolateyUnzip"
+    $obj.installScriptMod = $obj.installScriptMod -replace 'url64bit       = if \(\$isArm64\) \{ \$urlArm64 \} else \{ \$url64 \}', "FileFullPath   = (Join-Path `$toolsDir '$filename64')"
+    $obj.installScriptMod = $obj.installScriptMod -replace 'checksum64     = if \(\$isArm64\) \{ \$checksumArm64 \} else \{ \$checksum64 \}', "Checksum       = '$checksum64'"
+    $obj.installScriptMod = $obj.installScriptMod -replace "checksumType64 = 'sha256'" , "ChecksumType   = 'sha256'"
+
+    Get-FileWithCache -PackageID $obj.nuspecID -PackageVersion $obj.version -url $url64 -filename $filename64 -folder $obj.toolsDir -checksum $checksum64 -checksumTypeType 'sha256' -referer $refererUrl
 }
 
 Function Convert-sysinternals ([PackageInternalizeInfo]$obj) {
@@ -268,14 +296,19 @@ Function Convert-itunes ([PackageInternalizeInfo]$obj) {
 }
 
 Function Convert-rust-ms ([PackageInternalizeInfo]$obj) {
-    $int = 0
-    [array]$installScriptSplit = $obj.installScriptOrig -split "\n"
-
-    while ($installScriptSplit[$int] -notlike "*Updates*") {
-        [string]$installScriptVars += $installScriptSplit[$int] + "`n"
-        $int++
-    }
-    Invoke-Expression $installScriptVars
+    #Read the urls and package args from the install script without running it.
+    #Lenient, as the package args also contain entries such as '$toolsDir' that are not needed here
+    $scriptValues = Get-ScriptAssignedValue -Script ($obj.installScriptOrig -join "`n") -Lenient -Name 'rustcUrl', 'rustcUrl64', 'cargoUrl', 'cargoUrl64', 'stdUrl', 'stdUrl64', 'packageArgs', 'packageSrcArgs', 'packageCargoArgs', 'packageStdArgs'
+    $rustcUrl = $scriptValues.rustcUrl
+    $rustcUrl64 = $scriptValues.rustcUrl64
+    $cargoUrl = $scriptValues.cargoUrl
+    $cargoUrl64 = $scriptValues.cargoUrl64
+    $stdUrl = $scriptValues.stdUrl
+    $stdUrl64 = $scriptValues.stdUrl64
+    $packageArgs = $scriptValues.packageArgs
+    $packageSrcArgs = $scriptValues.packageSrcArgs
+    $packageCargoArgs = $scriptValues.packageCargoArgs
+    $packageStdArgs = $scriptValues.packageStdArgs
 
     $filenamerustcUrl = ($rustcUrl -split "/" | Select-Object -Last 1).tostring()
     $filerustcUrl = 'FileFullPath   = (Join-Path $toolsDir "' + $filenamerustcUrl + '")'
@@ -509,7 +542,8 @@ Function Convert-azure-pipelines-agent([PackageInternalizeInfo]$obj) {
 Function Convert-7zip-zstd ([PackageInternalizeInfo]$obj) {
 
     $dataFile = Join-Path $obj.toolsDir 'packageArgs.ps1'
-    $dataContent = Invoke-Expression $dataFile
+    #Read the data file without running it
+    $dataContent = Get-ScriptLiteralValue -Script (Get-Content -LiteralPath $dataFile -Raw)
 
     $url32 = $dataContent['url']
     $url64 = $dataContent['url64bit']
@@ -654,7 +688,9 @@ Function Convert-gcloudsdk ([PackageInternalizeInfo]$obj) {
 }
 
 Function Convert-autodesk-standard ([PackageInternalizeInfo]$obj) {
-    $fullurl32 = ($obj.installScriptOrig -split "`n" | Select-String -Pattern '^\$url ').tostring()
+    # A package with language choices sets $url and $checksum once per language; the last pair
+    # is the default branch, which runs without package parameters, and is the one bundled.
+    $fullurl32 = ($obj.installScriptOrig -split "`n" | Select-String -Pattern '^\$url ' | Select-Object -Last 1).tostring()
     $url32 = ($fullurl32 -split "'" | Select-String -Pattern "http").tostring()
     $filename32 = ($url32 -split "/" | Select-Object -Last 1).tostring()
     $filePath32 = 'file       = (Join-Path $toolsDir "' + $filename32 + '")'
@@ -665,7 +701,7 @@ Function Convert-autodesk-standard ([PackageInternalizeInfo]$obj) {
     $obj.installScriptMod = $obj.installScriptMod -replace "Install-ChocolateyZipPackage" , "Get-ChocolateyUnzip"
     $obj.installScriptMod = $obj.installScriptMod -replace "UnzipLocation" , "Destination  "
 
-    $checksum32 = ($obj.installScriptOrig -split "`n" | Select-String -Pattern '^\$checksum ').tostring() -split "'" | Select-Object -Last 1 -Skip 1
+    $checksum32 = ($obj.installScriptOrig -split "`n" | Select-String -Pattern '^\$checksum ' | Select-Object -Last 1).tostring() -split "'" | Select-Object -Last 1 -Skip 1
 
     Get-FileWithCache -PackageID $obj.nuspecID -PackageVersion $obj.version -url $url32 -filename $filename32 -folder $obj.toolsDir -checksumTypeType 'sha256' -checksum $checksum32
 }
@@ -708,3 +744,100 @@ Function Convert-amdryzenchipset ([PackageInternalizeInfo]$obj) {
 
     Get-FileWithCache -PackageID $obj.nuspecID -PackageVersion $obj.version -url $url32 -filename $filename32 -folder $obj.toolsDir -checksumTypeType 'sha256' -checksum $checksum32 -acceptMIME $accept -referer $referer
 }
+
+Function Convert-fzf ([PackageInternalizeInfo]$obj) {
+    $fullurl64 = ($obj.installScriptOrig -split "`n" | Select-String -Pattern '^\$url64\s+=').tostring()
+    $url64 = ($fullurl64 -split "'" | Select-String -Pattern "http").ToString()
+    $filename64 = ($url64 -split "/" | Select-Object -Last 1).tostring()
+    $filePath64 = 'FileFullPath64         = (Join-Path $toolsDir "' + $filename64 + '")'
+
+    $obj.installScriptMod = $obj.installScriptMod -replace "packageArgs = @{" , "$&`n  $filePath64"
+    $obj.installScriptMod = $obj.installScriptMod + "`n" + 'Remove-Item -Force -EA 0 -Path $toolsDir\*.zip'
+    $obj.installScriptMod = $obj.installScriptMod -replace "Install-ChocolateyZipPackage" , "Get-ChocolateyUnzip"
+    $obj.installScriptMod = $obj.installScriptMod -replace "UnzipLocation" , "Destination  "
+
+    $checksum64 = ($obj.installScriptOrig -split "`n" | Select-String -Pattern '^\$checksum64\s+=').tostring() -split "'" | Select-Object -Last 1 -Skip 1
+
+    Get-FileWithCache -PackageID $obj.nuspecID -PackageVersion $obj.version -url $url64 -filename $filename64 -folder $obj.toolsDir -checksum $checksum64 -checksumTypeType 'sha256'
+}
+
+Function Convert-opencode ([PackageInternalizeInfo]$obj) {
+    $fullurl64 = ($obj.installScriptOrig -split "`n" | Select-String -Pattern '^\$url64\s+=').tostring()
+    $url64 = ($fullurl64 -split '"' | Select-String -Pattern "http").ToString()
+    $url64 = $url64 -replace '\$verison',$obj.version
+    $url64 = $url64 -replace '\$version',$obj.version
+    $filename64 = ($url64 -split "/" | Select-Object -Last 1).tostring()
+    $filePath64 = 'FileFullPath64         = (Join-Path $toolsDir "' + $filename64 + '")'
+
+    $obj.installScriptMod = $obj.installScriptMod -replace "packageArgs = @{" , "$&`n  $filePath64"
+    $obj.installScriptMod = $obj.installScriptMod + "`n" + 'Remove-Item -Force -EA 0 -Path $toolsDir\*.zip'
+    $obj.installScriptMod = $obj.installScriptMod -replace "Install-ChocolateyZipPackage" , "Get-ChocolateyUnzip"
+    $obj.installScriptMod = $obj.installScriptMod -replace "UnzipLocation" , "Destination  "
+
+    $checksum64 = ($obj.installScriptOrig -split "`n" | Select-String -Pattern '\schecksum64\s').tostring() -split "'" | Select-Object -Last 1 -Skip 1
+
+    Get-FileWithCache -PackageID $obj.nuspecID -PackageVersion $obj.version -url $url64 -filename $filename64 -folder $obj.toolsDir -checksum $checksum64 -checksumTypeType 'sha256'
+}
+
+
+Function Convert-opencode2 ([PackageInternalizeInfo]$obj) {
+    $fullurl64 = ($obj.installScriptOrig -split "`n" | Select-String -Pattern '^\$url64\s+=').tostring()
+    $url64 = ($fullurl64 -split "'" | Select-String -Pattern "http").ToString()
+    $filename64 = ($url64 -split "/" | Select-Object -Last 1).tostring()
+    $filePath64 = '-FileFullPath64 (Join-Path $toolsDir "' + $filename64 + '")'
+
+    $checksum64 = ($obj.installScriptOrig -split "`n" | Select-String -Pattern '^\$checksum64\s+=').tostring() -split "'" | Select-Object -Last 1 -Skip 1
+
+    $obj.installScriptMod = $obj.installScriptMod -replace "Install-ChocolateyZipPackage" , "Get-ChocolateyUnzip"
+    $obj.installScriptMod = $obj.installScriptMod -replace "UnzipLocation" , "Destination"
+    $obj.installScriptMod = $obj.installScriptMod -replace '-Url64bit \$url64' , $filePath64
+    $obj.installScriptMod = $obj.installScriptMod -replace '-Checksum64 \$checksum64\s+-ChecksumType64 \$checksumType64' , ''
+    $obj.installScriptMod = '$toolsDir   = "$(Split-Path -parent $MyInvocation.MyCommand.Definition)"' + "`n" + $obj.InstallScriptMod
+    $obj.installScriptMod = $obj.installScriptMod + "`n" + 'Remove-Item -Force -EA 0 -Path $toolsDir\*.zip'
+
+    Get-FileWithCache -PackageID $obj.nuspecID -PackageVersion $obj.version -url $url64 -filename $filename64 -folder $obj.toolsDir -checksum $checksum64 -checksumTypeType 'sha256'
+}
+
+
+Function Convert-rtss ([PackageInternalizeInfo]$obj) {
+    $fullurl32 = ($obj.installScriptOrig -split "`n" | Select-String -Pattern '\s+url\s+=').tostring()
+    $url32 = ($fullurl32 -split "'" | Select-String -Pattern "http").tostring()
+    $filename32 = ($url32 -split "/" | Select-Object -Last 1).tostring()
+    $filePath32 = 'FileFullPath     = (Join-Path $toolsDir "' + $filename32 + '")'
+
+    $checksum32 = ($obj.installScriptOrig -split "`n" | Select-String -Pattern '\s+checksum\s+=').tostring() -split "'" | Select-Object -Last 1 -Skip 1
+
+    $obj.installScriptMod = $obj.installScriptMod -replace 'unzipLocation = \$extractDir' , "$&`n    $filePath32"
+    $obj.installScriptMod = $obj.installScriptMod -replace "Install-ChocolateyZipPackage" , "Get-ChocolateyUnzip"
+    $obj.installScriptMod = $obj.installScriptMod -replace "UnzipLocation" , "Destination"
+    $obj.installScriptMod = '$toolsDir   = "$(Split-Path -parent $MyInvocation.MyCommand.Definition)"' + "`n" + $obj.InstallScriptMod
+    $obj.installScriptMod = $obj.installScriptMod + "`n" + 'Remove-Item -Force -EA 0 -Path $toolsDir\*.zip'
+
+    Get-FileWithCache -PackageID $obj.nuspecID -PackageVersion $obj.version -url $url32 -filename $filename32 -folder $obj.toolsDir -checksumTypeType 'sha256' -checksum $checksum32
+}
+
+
+Function Convert-vt-cli ([PackageInternalizeInfo]$obj) {
+    $fullurl32 = ($obj.installScriptOrig -split "`n" | Select-String -Pattern '^\$url\s+=').tostring()
+    $url32 = ($fullurl32 -split "'" | Select-String -Pattern "http").tostring()
+    $filename32 = ($url32 -split "/" | Select-Object -Last 1).tostring()
+    $filePath32 = 'FileFullPath      = (Join-Path $toolsDir "' + $filename32 + '")'
+
+    $fullurl64 = ($obj.installScriptOrig -split "`n" | Select-String -Pattern '^\$url64\s+=').tostring()
+    $url64 = ($fullurl64 -split "'" | Select-String -Pattern "http").tostring()
+    $filename64 = ($url64 -split "/" | Select-Object -Last 1).tostring()
+    $filePath64 = 'FileFullPath64     = (Join-Path $toolsDir "' + $filename64 + '")'
+
+    $checksum32 = ($obj.installScriptOrig -split "`n" | Select-String -Pattern '^\$checksum\s+=').tostring() -split "'" | Select-Object -Last 1 -Skip 1
+    $checksum64 = ($obj.installScriptOrig -split "`n" | Select-String -Pattern '^\$checksum64\s+=').tostring() -split "'" | Select-Object -Last 1 -Skip 1
+
+    $obj.installScriptMod = $obj.installScriptMod -replace "packageArgs = @{" , "$&`n  $filePath32`n  $filePath64"
+    $obj.installScriptMod = $obj.installScriptMod -replace "Install-ChocolateyZipPackage" , "Get-ChocolateyUnzip"
+    $obj.installScriptMod = $obj.installScriptMod -replace "UnzipLocation" , "Destination  "
+    $obj.installScriptMod = $obj.installScriptMod + "`n" + 'Remove-Item -Force -EA 0 -Path $toolsDir\*.zip'
+
+    Get-FileWithCache -PackageID $obj.nuspecID -PackageVersion $obj.version -url $url32 -filename $filename32 -folder $obj.toolsDir -checksumTypeType 'sha256' -checksum $checksum32
+    Get-FileWithCache -PackageID $obj.nuspecID -PackageVersion $obj.version -url $url64 -filename $filename64 -folder $obj.toolsDir -checksumTypeType 'sha256' -checksum $checksum64
+}
+
+

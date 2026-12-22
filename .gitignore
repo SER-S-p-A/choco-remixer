@@ -1,6 +1,10 @@
+# Modified by SER S.p.A. See UPSTREAM.md, section Differences.
 personal-packages*.xml
 config.xml
 repo-move.xml
 internalized.xml
 download.xml
 *.nupkg
+# The session-state folder holds machine-local working state: the session checkpoints, the continuation records and the worker context files that the runtime writes.
+/.serdev/session-state/
+testResults.xml

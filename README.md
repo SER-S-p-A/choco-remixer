@@ -86,7 +86,6 @@ However, choco-remixer:
 - Comment based help for all public functions, specifically in `Edit-InstallChocolateyPackage` (platyps?)
 - Module metadata creation, module install, other helper scripts
 - Complete the components for module, and publish the module (PowerShell gallery)
-- Add Pester tests
 - Add generic functions for archive, portable download and vscode extension packages.
 
 ## Continuous TODOs
@@ -94,4 +93,4 @@ However, choco-remixer:
 - Generalize and factor out repeated code into functions.
 - Continue adding support for more packages
 
-![Progress](https://progress-bar.dev/1817/?scale=6969&width=400&suffix=/6969)
+![Progress](https://progress-bar.xyz/1855/?scale=8677&width=400&suffix=/8677)

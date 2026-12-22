@@ -1,4 +1,6 @@
-﻿[Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseSingularNouns', '', Justification = 'Replaces external function, cant change the name', Scope = 'Function', Target = 'Get-PackageParameters')]
+﻿# Modified by SER S.p.A. See UPSTREAM.md, section Differences.
+[Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAvoidGlobalVars', '', Justification = 'remixerLocale is set by Get-RemixerConfig via dot-sourcing and is intentionally global')]
+[Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseSingularNouns', '', Justification = 'Replaces external function, cant change the name', Scope = 'Function', Target = 'Get-PackageParameters')]
 param()
 
 Function Convert-gotomeeting ([PackageInternalizeInfo]$obj) {
@@ -56,6 +58,8 @@ Function Convert-anaconda3 ([PackageInternalizeInfo]$obj) {
         $url32 = ($fullurl32 -split "'" | Select-String -Pattern "https").ToString()
         $only64 = $false
     } catch {
+        #Intentional fallback: Anaconda dropped the x86 installer, so the 32-bit url may not exist in the script
+        Write-Verbose "No 32-bit url found for $($obj.nuspecID), only downloading the 64-bit installer"
     }
 
     $fullurl64 = ($obj.installScriptOrig -split "`n" | Select-String -Pattern '  url64bit  ').tostring()
@@ -85,14 +89,20 @@ Function Convert-anaconda3 ([PackageInternalizeInfo]$obj) {
     Get-FileWithCache -PackageID $obj.nuspecID -PackageVersion $obj.version -url $url64 -filename $filename64 -folder $obj.toolsDir -checksumTypeType 'sha256' -checksum $checksum64
 }
 Function Convert-miniconda3 ([PackageInternalizeInfo]$obj) {
-    $fullurl32 = ($obj.installScriptOrig -split "`n" | Select-String -Pattern '\$url32 = ').tostring()
-    $url32 = ($fullurl32 -split "'" | Select-String -Pattern "https").ToString()
+    $fullurl32 = ($obj.installScriptOrig -split "`n" | Select-String -Pattern '\$url32 = ')
+    $fullurl64 = ($obj.installScriptOrig -split "`n" | Select-String -Pattern '\$url64 = ')
 
-    $fullurl64 = ($obj.installScriptOrig -split "`n" | Select-String -Pattern '\$url64 = ').tostring()
-    $url64 = ($fullurl64 -split "'" | Select-String -Pattern "https").ToString()
+    if (!($fullurl64)) {
+        Throw "Could not find the x64 download url for miniconda3, the install script format may have changed"
+    }
+    $url64 = ($fullurl64.tostring() -split "'" | Select-String -Pattern "https").ToString()
 
-    $filename32 = ($url32 -split "/" | Select-Object -Last 1).tostring()
-    $filePath32 = '    -file (Join-Path $pkgToolsDir "' + $filename32 + '")'
+    #Anaconda dropped the x86 installer, so the x86 url is optional now
+    if ($fullurl32) {
+        $url32 = ($fullurl32.tostring() -split "'" | Select-String -Pattern "https").ToString()
+        $filename32 = ($url32 -split "/" | Select-Object -Last 1).tostring()
+        $filePath32 = '    -file (Join-Path $pkgToolsDir "' + $filename32 + '")'
+    }
 
     $filename64 = ($url64 -split "/" | Select-Object -Last 1).tostring()
     $filePath64 = '    -file64 (Join-Path $pkgToolsDir "' + $filename64 + '")'
@@ -101,14 +111,18 @@ Function Convert-miniconda3 ([PackageInternalizeInfo]$obj) {
     $obj.installScriptMod = $obj.installScriptMod -replace "Install-ChocolateyPackage" , "Install-ChocolateyInstallPackage"
     $obj.installScriptMod = $obj.installScriptMod -replace [regex]::Escape("-ValidExitCodes @(0)") , "-ValidExitCodes @(0) ``"
 
-    $obj.installScriptMod = $obj.InstallScriptMod + $filePath32 + "```n"
+    if ($fullurl32) {
+        $obj.installScriptMod = $obj.InstallScriptMod + $filePath32 + "```n"
+    }
     $obj.installScriptMod = $obj.InstallScriptMod + $filePath64 + "`n"
     $obj.installScriptMod = $obj.installScriptMod + "`n" + 'Remove-Item -Force -EA 0 -Path $pkgToolsDir\*.exe'
 
-    $checksum32 = ($obj.installScriptOrig -split "`n" | Select-String -Pattern '\$checksum32 = ').tostring() -split "'" | Select-Object -Last 1 -Skip 1
+    if ($fullurl32) {
+        $checksum32 = ($obj.installScriptOrig -split "`n" | Select-String -Pattern '\$checksum32 = ').tostring() -split "'" | Select-Object -Last 1 -Skip 1
+        Get-FileWithCache -PackageID $obj.nuspecID -PackageVersion $obj.version -url $url32 -filename $filename32 -folder $obj.toolsDir -checksumTypeType 'sha256' -checksum $checksum32
+    }
     $checksum64 = ($obj.installScriptOrig -split "`n" | Select-String -Pattern '\$checksum64 = ').tostring() -split "'" | Select-Object -Last 1 -Skip 1
 
-    Get-FileWithCache -PackageID $obj.nuspecID -PackageVersion $obj.version -url $url32 -filename $filename32 -folder $obj.toolsDir -checksumTypeType 'sha256' -checksum $checksum32
     Get-FileWithCache -PackageID $obj.nuspecID -PackageVersion $obj.version -url $url64 -filename $filename64 -folder $obj.toolsDir -checksumTypeType 'sha256' -checksum $checksum64
 }
 
@@ -374,8 +388,24 @@ Function Convert-thunderbird ([PackageInternalizeInfo]$obj) {
     $checksums = GetChecksums -language $locale -checksumFile $(Join-Path $obj.toolsDir "LanguageChecksums.csv")
 
 
-    $fullurl32 = ($obj.installScriptOrig -split "`n" | Select-String -Pattern " Url ").tostring()
-    $fullurl64 = ($obj.installScriptOrig -split "`n" | Select-String -Pattern '\$packageArgs.Url64 ').tostring()
+    $fullurl32 = ($obj.installScriptOrig -split "`n" | Select-String -Pattern "\s'x86'\s+=")
+    $fullurl64 = ($obj.installScriptOrig -split "`n" | Select-String -Pattern "\s'x64'\s+=")
+
+    if ($fullurl32 -and $fullurl64) {
+        $fullurl32 = $fullurl32.tostring()
+        $fullurl64 = $fullurl64.tostring()
+        $scriptHasArchBlock = $false
+    } else {
+        $fullurl32 = ($obj.installScriptOrig -split "`n" | Select-String -Pattern " Url ")
+        $fullurl64 = ($obj.installScriptOrig -split "`n" | Select-String -Pattern '\$packageArgs.Url64 ')
+        if ($fullurl32) { $fullurl32 = $fullurl32.tostring() } else { $fullurl32 = $null }
+        if ($fullurl64) { $fullurl64 = $fullurl64.tostring() } else { $fullurl64 = $null }
+        $scriptHasArchBlock = $true
+    }
+
+    if (!$fullurl32 -or !$fullurl64) {
+        Throw "Could not find the download urls for thunderbird, the install script format may have changed"
+    }
 
     $url32 = ($fullurl32 -split '"' | Select-String -Pattern "http").tostring() -replace '\$\{locale\}', $locale
     $url64 = ($fullurl64 -split '"' | Select-String -Pattern "http").tostring() -replace '\$\{locale\}', $locale
@@ -384,12 +414,19 @@ Function Convert-thunderbird ([PackageInternalizeInfo]$obj) {
     $filename64 = "Thunderbird_setup_x64.exe"
 
     $filePath32 = 'file     = (Join-Path $toolsDir "' + $filename32 + '")'
-    $filePath64 = '$packageArgs.file64  = (Join-Path $toolsDir "' + $filename64 + '")'
 
     $obj.installScriptMod = '$toolsDir   = "$(Split-Path -parent $MyInvocation.MyCommand.Definition)"' + "`n" + $obj.InstallScriptMod
     $obj.installScriptMod = $obj.installScriptMod -replace "Install-ChocolateyPackage" , "Install-ChocolateyInstallPackage"
-    $obj.installScriptMod = $obj.installScriptMod -replace "packageArgs = @{" , "$&`n    $filePath32`n"
-    $obj.installScriptMod = $obj.installScriptMod -replace "Get-OSArchitectureWidth 64\)\) {" , "$&`n   $filePath64`n"
+
+    if ($scriptHasArchBlock) {
+        $filePath64 = '$packageArgs.file64  = (Join-Path $toolsDir "' + $filename64 + '")'
+        $obj.installScriptMod = $obj.installScriptMod -replace "packageArgs = @{" , "$&`n    $filePath32`n"
+        $obj.installScriptMod = $obj.installScriptMod -replace "Get-OSArchitectureWidth 64\)\) {" , "$&`n   $filePath64`n"
+    } else {
+        $filePath64 = 'file64   = (Join-Path $toolsDir "' + $filename64 + '")'
+        $obj.installScriptMod = $obj.installScriptMod -replace "packageArgs = @{" , "$&`n    $filePath32`n    $filePath64`n"
+    }
+
     $obj.installScriptMod = $obj.installScriptMod + "`n" + 'Remove-Item -Force -EA 0 -Path $toolsDir\*.exe'
 
 
@@ -408,8 +445,24 @@ Function Convert-firefox ([PackageInternalizeInfo]$obj) {
     $checksums = GetChecksums -language $locale -checksumFile $(Join-Path $obj.toolsDir "LanguageChecksums.csv")
 
 
-    $fullurl32 = ($obj.installScriptOrig -split "`n" | Select-String -Pattern " Url ").tostring()
-    $fullurl64 = ($obj.installScriptOrig -split "`n" | Select-String -Pattern '\$packageArgs.Url64 ').tostring()
+    $fullurl32 = ($obj.installScriptOrig -split "`n" | Select-String -Pattern "\s'x86'\s+=")
+    $fullurl64 = ($obj.installScriptOrig -split "`n" | Select-String -Pattern "\s'x64'\s+=")
+
+    if ($fullurl32 -and $fullurl64) {
+        $fullurl32 = $fullurl32.tostring()
+        $fullurl64 = $fullurl64.tostring()
+        $scriptHasArchBlock = $false
+    } else {
+        $fullurl32 = ($obj.installScriptOrig -split "`n" | Select-String -Pattern " Url ")
+        $fullurl64 = ($obj.installScriptOrig -split "`n" | Select-String -Pattern '\$packageArgs.Url64 ')
+        if ($fullurl32) { $fullurl32 = $fullurl32.tostring() } else { $fullurl32 = $null }
+        if ($fullurl64) { $fullurl64 = $fullurl64.tostring() } else { $fullurl64 = $null }
+        $scriptHasArchBlock = $true
+    }
+
+    if (!$fullurl32 -or !$fullurl64) {
+        Throw "Could not find the download urls for firefox, the install script format may have changed"
+    }
 
     $url32 = ($fullurl32 -split '"' | Select-String -Pattern "http").tostring() -replace '\$\{locale\}', $locale
     $url64 = ($fullurl64 -split '"' | Select-String -Pattern "http").tostring() -replace '\$\{locale\}', $locale
@@ -418,12 +471,19 @@ Function Convert-firefox ([PackageInternalizeInfo]$obj) {
     $filename64 = "Firefox_setup_x64.exe"
 
     $filePath32 = 'file     = (Join-Path $toolsDir "' + $filename32 + '")'
-    $filePath64 = '$packageArgs.file64  = (Join-Path $toolsDir "' + $filename64 + '")'
 
     $obj.installScriptMod = '$toolsDir   = "$(Split-Path -parent $MyInvocation.MyCommand.Definition)"' + "`n" + $obj.InstallScriptMod
     $obj.installScriptMod = $obj.installScriptMod -replace "Install-ChocolateyPackage" , "Install-ChocolateyInstallPackage"
-    $obj.installScriptMod = $obj.installScriptMod -replace "packageArgs = @{" , "$&`n    $filePath32`n"
-    $obj.installScriptMod = $obj.installScriptMod -replace "Get-OSArchitectureWidth 64\)\) {" , "$&`n   $filePath64`n"
+
+    if ($scriptHasArchBlock) {
+        $filePath64 = '$packageArgs.file64  = (Join-Path $toolsDir "' + $filename64 + '")'
+        $obj.installScriptMod = $obj.installScriptMod -replace "packageArgs = @{" , "$&`n    $filePath32`n"
+        $obj.installScriptMod = $obj.installScriptMod -replace "Get-OSArchitectureWidth 64\)\) {" , "$&`n   $filePath64`n"
+    } else {
+        $filePath64 = 'file64   = (Join-Path $toolsDir "' + $filename64 + '")'
+        $obj.installScriptMod = $obj.installScriptMod -replace "packageArgs = @{" , "$&`n    $filePath32`n    $filePath64`n"
+    }
+
     $obj.installScriptMod = $obj.installScriptMod + "`n" + 'Remove-Item -Force -EA 0 -Path $toolsDir\*.exe'
 
 
@@ -441,8 +501,24 @@ Function Convert-firefoxesr ([PackageInternalizeInfo]$obj) {
     $checksums = GetChecksums -language $locale -checksumFile $(Join-Path $obj.toolsDir "LanguageChecksums.csv")
 
 
-    $fullurl32 = ($obj.installScriptOrig -split "`n" | Select-String -Pattern " Url ").tostring()
-    $fullurl64 = ($obj.installScriptOrig -split "`n" | Select-String -Pattern '\$packageArgs.Url64 ').tostring()
+    $fullurl32 = ($obj.installScriptOrig -split "`n" | Select-String -Pattern "\s'x86'\s+=")
+    $fullurl64 = ($obj.installScriptOrig -split "`n" | Select-String -Pattern "\s'x64'\s+=")
+
+    if ($fullurl32 -and $fullurl64) {
+        $fullurl32 = $fullurl32.tostring()
+        $fullurl64 = $fullurl64.tostring()
+        $scriptHasArchBlock = $false
+    } else {
+        $fullurl32 = ($obj.installScriptOrig -split "`n" | Select-String -Pattern " Url ")
+        $fullurl64 = ($obj.installScriptOrig -split "`n" | Select-String -Pattern '\$packageArgs.Url64 ')
+        if ($fullurl32) { $fullurl32 = $fullurl32.tostring() } else { $fullurl32 = $null }
+        if ($fullurl64) { $fullurl64 = $fullurl64.tostring() } else { $fullurl64 = $null }
+        $scriptHasArchBlock = $true
+    }
+
+    if (!$fullurl32 -or !$fullurl64) {
+        Throw "Could not find the download urls for firefoxesr, the install script format may have changed"
+    }
 
     $url32 = ($fullurl32 -split '"' | Select-String -Pattern "http").tostring() -replace '\$\{locale\}', $locale
     $url64 = ($fullurl64 -split '"' | Select-String -Pattern "http").tostring() -replace '\$\{locale\}', $locale
@@ -451,12 +527,19 @@ Function Convert-firefoxesr ([PackageInternalizeInfo]$obj) {
     $filename64 = "Firefox_esr_setup_x64.exe"
 
     $filePath32 = 'file     = (Join-Path $toolsDir "' + $filename32 + '")'
-    $filePath64 = '$packageArgs.file64  = (Join-Path $toolsDir "' + $filename64 + '")'
 
     $obj.installScriptMod = '$toolsDir   = "$(Split-Path -parent $MyInvocation.MyCommand.Definition)"' + "`n" + $obj.InstallScriptMod
     $obj.installScriptMod = $obj.installScriptMod -replace "Install-ChocolateyPackage" , "Install-ChocolateyInstallPackage"
-    $obj.installScriptMod = $obj.installScriptMod -replace "packageArgs = @{" , "$&`n    $filePath32`n"
-    $obj.installScriptMod = $obj.installScriptMod -replace "Get-OSArchitectureWidth 64\)\) {" , "$&`n   $filePath64`n"
+
+    if ($scriptHasArchBlock) {
+        $filePath64 = '$packageArgs.file64  = (Join-Path $toolsDir "' + $filename64 + '")'
+        $obj.installScriptMod = $obj.installScriptMod -replace "packageArgs = @{" , "$&`n    $filePath32`n"
+        $obj.installScriptMod = $obj.installScriptMod -replace "Get-OSArchitectureWidth 64\)\) {" , "$&`n   $filePath64`n"
+    } else {
+        $filePath64 = 'file64   = (Join-Path $toolsDir "' + $filename64 + '")'
+        $obj.installScriptMod = $obj.installScriptMod -replace "packageArgs = @{" , "$&`n    $filePath32`n    $filePath64`n"
+    }
+
     $obj.installScriptMod = $obj.installScriptMod + "`n" + 'Remove-Item -Force -EA 0 -Path $toolsDir\*.exe'
 
 
@@ -591,31 +674,47 @@ Function Convert-Temurin-64only ([PackageInternalizeInfo]$obj) {
 Function Convert-Temurin-general ([PackageInternalizeInfo]$obj) {
     #need to deal with added added param that has option of install both 32 and 64,
     #remove-item -ea 0 -Path (get-childitem $obj.toolsDir -Filter "*hoco*stall.ps1")
-    $fullurl32 = ($obj.installScriptOrig -split "`n" | Select-String -Pattern " Url .*= ").tostring()
+    $fullurl32 = ($obj.installScriptOrig -split "`n" | Select-String -Pattern " Url .*= ")
     $fullurl64 = ($obj.installScriptOrig -split "`n" | Select-String -Pattern " Url64bit .*= ").tostring()
 
-    $url32 = ($fullurl32 -split "'" | Select-String -Pattern "http").tostring()
+    if ($fullurl32) {
+        $url32 = (($fullurl32.tostring()) -split "'" | Select-String -Pattern "http").tostring()
+        $filename32 = ($url32 -split "/" | Select-Object -Last 1).tostring()
+        $filePath32 = 'file     = (Join-Path $toolsDir "' + $filename32 + '")'
+    } else {
+        $url32 = ''
+        $filePath32 = ''
+    }
     $url64 = ($fullurl64 -split "'" | Select-String -Pattern "http").tostring()
 
-    $filename32 = ($url32 -split "/" | Select-Object -Last 1).tostring()
     $filename64 = ($url64 -split "/" | Select-Object -Last 1).tostring()
 
-    $filePath32 = 'file     = (Join-Path $toolsDir "' + $filename32 + '")'
     $filePath64 = 'file64   = (Join-Path $toolsDir "' + $filename64 + '")'
 
 
     $obj.installScriptMod = '$toolsDir   = "$(Split-Path -parent $MyInvocation.MyCommand.Definition)"' + "`n" + $obj.InstallScriptMod
     $obj.installScriptMod = '$ErrorActionPreference = ''Stop''' + "`n" + $obj.InstallScriptMod
     $obj.installScriptMod = $obj.installScriptMod -replace "Install-ChocolateyPackage" , "Install-ChocolateyInstallPackage"
-    $obj.installScriptMod = $obj.installScriptMod -replace "packageArgs = @{" , "$&`n  $filePath32`n  $filePath64"
-    $obj.installScriptMod = $obj.installScriptMod -replace "packageArgs.url ", "packageArgs.file "
+    if ($filePath32) {
+        $obj.installScriptMod = $obj.installScriptMod -replace "packageArgs = @{" , "$&`n  $filePath32`n  $filePath64"
+        $obj.installScriptMod = $obj.installScriptMod -replace "packageArgs.url ", "packageArgs.file "
+    } else {
+        $obj.installScriptMod = $obj.installScriptMod -replace "packageArgs = @{" , "$&`n  $filePath64"
+    }
     $obj.installScriptMod = $obj.installScriptMod -replace "packageArgs.Url64bit ", "packageArgs.file64 "
     $obj.installScriptMod = $obj.installScriptMod + "`n" + 'Remove-Item -Force -EA 0 -Path $toolsDir\*.msi'
 
-    $checksum32 = ($obj.installScriptOrig -split "`n" | Select-String -Pattern '  Checksum  ').tostring() -split "'" | Select-Object -Last 1 -Skip 1
+    $fullchecksum32 = ($obj.installScriptOrig -split "`n" | Select-String -Pattern '  Checksum  ')
+    if ($fullchecksum32) {
+        $checksum32 = ($fullchecksum32.tostring()) -split "'" | Select-Object -Last 1 -Skip 1
+    } else {
+        $checksum32 = ''
+    }
     $checksum64 = ($obj.installScriptOrig -split "`n" | Select-String -Pattern '  Checksum64  ').tostring() -split "'" | Select-Object -Last 1 -Skip 1
 
-    Get-FileWithCache -PackageID $obj.nuspecID -PackageVersion $obj.version -url $url32 -filename $filename32 -folder $obj.toolsDir -checksumTypeType 'sha256' -checksum $checksum32
+    if ($url32) {
+        Get-FileWithCache -PackageID $obj.nuspecID -PackageVersion $obj.version -url $url32 -filename $filename32 -folder $obj.toolsDir -checksumTypeType 'sha256' -checksum $checksum32
+    }
     Get-FileWithCache -PackageID $obj.nuspecID -PackageVersion $obj.version -url $url64 -filename $filename64 -folder $obj.toolsDir -checksumTypeType 'sha256' -checksum $checksum64
 }
 
@@ -743,7 +842,19 @@ Function Convert-tailscale ([PackageInternalizeInfo]$obj) {
         Write-Information "mockup"
     }
 
+    #The install script dereferences PROCESSOR_IDENTIFIER to pick its download,
+    #but that variable does not exist on Linux. Pretend to be AMD64 so the script
+    #fills in the x86/x64 package args that are pulled out below.
+    $savedProcessorIdentifier = $env:PROCESSOR_IDENTIFIER
+    if ($null -eq $savedProcessorIdentifier) {
+        $env:PROCESSOR_IDENTIFIER = 'AMD64 Family 6 Model 158 Stepping 9, AuthenticAMD'
+    }
+
     . $((Get-ChildItem $obj.toolsDir | Where-Object Name -ieq "ChocolateyInstall.ps1").Fullname)
+
+    if ($null -eq $savedProcessorIdentifier) {
+        Remove-Item -Path Env:\PROCESSOR_IDENTIFIER -Force -ErrorAction SilentlyContinue
+    }
 
     $url32 = $packageArgs.Url
     $url64 = $packageArgs.Url64Bit
@@ -1150,8 +1261,8 @@ Function Convert-xming ([PackageInternalizeInfo]$obj) {
 }
 
 Function Convert-conemu ([PackageInternalizeInfo]$obj) {
-    $installScriptExec = ($obj.installScriptOrig -split "`n" | Select-String -Pattern '^\$(version|url) = ') -join "`n"
-    Invoke-Expression $installScriptExec
+    #Read the url from the install script without running it
+    $url = (Get-ScriptAssignedValue -Script ($obj.installScriptOrig -join "`n") -Name 'url').url
 
     $filename = ($url -split "/" | Select-Object -Last 1).tostring()
     $filePath32 = 'file          = (Join-Path $toolsDir "' + $filename + '")'
@@ -1454,3 +1565,117 @@ Function Convert-amd-driver ([PackageInternalizeInfo]$obj) {
     $checksum64 = ($obj.installScriptOrig -split "`n" | Select-String -Pattern 'checksum64 ').tostring() -split "'" | Select-Object -Last 1 -Skip 1
     Get-FileWithCache -PackageID $obj.nuspecID -PackageVersion $obj.version -url $url64 -filename $filename64 -folder $obj.toolsDir -checksumTypeType 'sha256' -checksum $checksum64 -acceptMIME $accept -referer $referer
 }
+
+Function Convert-microsoft-openjdk ([PackageInternalizeInfo]$obj) {
+    $fullurl64 = ($obj.installScriptOrig -split "`n" | Select-String -Pattern '^\$url = ').tostring()
+    $url64 = ($fullurl64 -split "'" | Select-String -Pattern "http").tostring()
+
+    $filename64 = ($url64 -split "/" | Select-Object -Last 1).tostring()
+    $filePath64 = 'file64      = (Join-Path $toolsDir "' + $filename64 + '")'
+
+    $obj.installScriptMod =$obj.installScriptMod -replace "Install-ChocolateyPackage" , "Install-ChocolateyInstallPackage"
+    $obj.installScriptMod = $obj.installScriptMod -replace "packageArgs = @{" , "$&`n  $filePath64"
+    $obj.installScriptMod = $obj.installScriptMod + "`n" + 'Remove-Item -Force -EA 0 -Path $toolsDir\*.msi'
+
+    $checksum64 = ($obj.installScriptOrig -split "`n" | Select-String -Pattern '^\$checksum = ').tostring() -split "'" | Select-Object -Last 1 -Skip 1
+    Get-FileWithCache -PackageID $obj.nuspecID -PackageVersion $obj.version -url $url64 -filename $filename64 -folder $obj.toolsDir -checksumTypeType 'sha256' -checksum $checksum64
+}
+
+Function Convert-sqlserver-odbcdriver-18 ([PackageInternalizeInfo]$obj) {
+    # The community script passes the installer arguments one per line, so the shared recipe
+    # cannot rewrite it. Each edit below must find its text: a script that still downloads from
+    # Microsoft at install time must fail here, not be packed.
+    $fullurl32 = ($obj.installScriptOrig -split "`n" | Select-String -Pattern '^\$url\s+=').tostring()
+    $url32 = ($fullurl32 -split "'" | Select-String -Pattern "https").ToString()
+    $fullurl64 = ($obj.installScriptOrig -split "`n" | Select-String -Pattern '^\$url64\s+=').tostring()
+    $url64 = ($fullurl64 -split "'" | Select-String -Pattern "https").ToString()
+
+    # Fixed local names: both installers are named msodbcsql.msi upstream, and a name taken from
+    # the community URL would reach the signed script inside a double-quoted string.
+    $filename32 = 'msodbcsql.msi'
+    $filename64 = 'msodbcsql_x64.msi'
+
+    $call = 'Install-ChocolateyPackage -PackageName'
+    $fileTypeLine = '-FileType $installerType `'
+    $exitCodes = '-ValidExitCodes @(0)'
+    foreach ($expected in @($call, $fileTypeLine, $exitCodes)) {
+        if (-not $obj.installScriptOrig.Contains($expected)) {
+            Throw "The install script no longer holds '$expected'; the recipe must be updated"
+        }
+    }
+
+    $fileLines = $fileTypeLine + "`n" +
+        '        -File (Join-Path $toolsDir "' + $filename32 + '") `' + "`n" +
+        '        -File64 (Join-Path $toolsDir "' + $filename64 + '") `'
+
+    $mod = $obj.installScriptOrig.Replace($call, 'Install-ChocolateyInstallPackage -PackageName')
+    $mod = $mod.Replace($fileTypeLine, $fileLines)
+    # Windows Installer returns 3010 for a success that needs a restart.
+    $mod = $mod.Replace($exitCodes, '-ValidExitCodes @(0, 3010)')
+    $mod = '$toolsDir   = "$(Split-Path -parent $MyInvocation.MyCommand.Definition)"' + "`n" + $mod
+    $obj.installScriptMod = $mod + "`n" + 'Remove-Item -Force -EA 0 -Path $toolsDir\*.msi'
+
+    $checksum32 = ($obj.installScriptOrig -split "`n" | Select-String -Pattern '^\$checksum\s+=').tostring() -split "'" | Select-Object -Last 1 -Skip 1
+    $checksum64 = ($obj.installScriptOrig -split "`n" | Select-String -Pattern '^\$checksum64\s+=').tostring() -split "'" | Select-Object -Last 1 -Skip 1
+    # Get-File downloads without a check when the checksum is empty, so an empty one stops here.
+    if ([string]::IsNullOrWhiteSpace($checksum32) -or [string]::IsNullOrWhiteSpace($checksum64)) {
+        Throw "The install script holds no sha256 for both installers; the recipe must be updated"
+    }
+
+    Get-FileWithCache -PackageID $obj.nuspecID -PackageVersion $obj.version -url $url32 -filename $filename32 -folder $obj.toolsDir -checksumTypeType 'sha256' -checksum $checksum32
+    Get-FileWithCache -PackageID $obj.nuspecID -PackageVersion $obj.version -url $url64 -filename $filename64 -folder $obj.toolsDir -checksumTypeType 'sha256' -checksum $checksum64
+}
+
+Function Convert-glasswire ([PackageInternalizeInfo]$obj) {
+    #The current script picks the installer in an if/else on OS version and
+    #bits, assigning to members of $packageArgs. The 64 bit current release is
+    #what gets internalized; the legacy 32 bit/Windows 7 branch points at an
+    #old 3.8 installer that is not part of this package version.
+    $fullurl64 = ($obj.installScriptOrig -split "`n" | Select-String -Pattern '\$packageArgs\.url64bit\s+=').tostring()
+    $url64 = ($fullurl64 -split "'" | Select-String -Pattern "http").tostring()
+    $filename64 = ($url64 -split "/" | Select-Object -Last 1).tostring() -split "\?" | Select-Object -First 1
+
+    $fullchecksum64 = ($obj.installScriptOrig -split "`n" | Select-String -Pattern '\$packageArgs\.checksum64\s+=').tostring()
+    $checksum64 = ($fullchecksum64 -split "'" | Select-Object -Last 1 -Skip 1)
+
+    #download.glasswire.com rejects the default user agent; the script itself
+    #sends a Chrome user agent, so use the same one for the internalize download
+    $fulluserAgent = ($obj.installScriptOrig -split "`n" | Select-String -Pattern '^\$userAgent\s+=').tostring()
+    $userAgent = ($fulluserAgent -split "'" | Select-Object -Last 1 -Skip 1)
+
+    Assert-SafeFileName -FileName $filename64
+    $filePath64 = 'file64   = (Join-Path $toolsDir "' + $filename64 + '")'
+
+    #The script does not define $toolsDir itself, Install-ChocolateyPackage
+    #normally handles the tools directory internally
+    $obj.installScriptMod = '$toolsDir   = "$(Split-Path -parent $MyInvocation.MyCommand.Definition)"' + "`n" + $obj.installScriptMod
+    $obj.installScriptMod = $obj.installScriptMod -replace "packageArgs = @{" , "$&`n    $filePath64"
+    $obj.installScriptMod = $obj.installScriptMod -replace "Install-ChocolateyPackage" , "Install-ChocolateyInstallPackage"
+    $obj.installScriptMod = $obj.installScriptMod + "`n" + 'Remove-Item -Force -EA 0 -Path $toolsDir\*.exe'
+
+    Get-FileWithCache -PackageID $obj.nuspecID -PackageVersion $obj.version -url $url64 -filename $filename64 -folder $obj.toolsDir -checksumTypeType 'sha256' -checksum $checksum64 -userAgent $userAgent
+}
+
+Function Convert-stackql ([PackageInternalizeInfo]$obj) {
+    #The script selects the msi in a switch on the processor architecture from
+    #per architecture variables; internalize the amd64 one, matching the x64
+    #architecture recorded for this package
+    $fullurl64 = ($obj.installScriptOrig -split "`n" | Select-String -Pattern '^\$urlAmd64\s+=').tostring()
+    $url64 = ($fullurl64 -split "'" | Select-String -Pattern "http").tostring()
+    $filename64 = ($url64 -split "/" | Select-Object -Last 1).tostring()
+
+    $fullchecksum64 = ($obj.installScriptOrig -split "`n" | Select-String -Pattern '^\$checksumAmd64\s+=').tostring()
+    $checksum64 = ($fullchecksum64 -split "'" | Select-Object -Last 1 -Skip 1)
+
+    Assert-SafeFileName -FileName $filename64
+    $filePath64 = 'file64   = (Join-Path $toolsDir "' + $filename64 + '")'
+
+    #The script defines $toolsDir itself
+    $obj.installScriptMod = $obj.installScriptMod -replace "packageArgs = @{" , "$&`n    $filePath64"
+    $obj.installScriptMod = $obj.installScriptMod -replace "Install-ChocolateyPackage" , "Install-ChocolateyInstallPackage"
+    $obj.installScriptMod = $obj.installScriptMod + "`n" + 'Remove-Item -Force -EA 0 -Path $toolsDir\*.msi'
+
+    Get-FileWithCache -PackageID $obj.nuspecID -PackageVersion $obj.version -url $url64 -filename $filename64 -folder $obj.toolsDir -checksumTypeType 'sha256' -checksum $checksum64
+}
+
+

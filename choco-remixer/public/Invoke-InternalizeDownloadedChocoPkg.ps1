@@ -1,3 +1,4 @@
+# Modified by SER S.p.A. See UPSTREAM.md, section Differences.
 #Requires -Version 5.0
 Function Invoke-InternalizeDownloadedChocoPkg {
     [CmdletBinding()]
@@ -29,7 +30,8 @@ Function Invoke-InternalizeDownloadedChocoPkg {
         }
     }
 
-    if ($null -eq $config) {
+    $desiredConfigFingerprint = Get-RemixerConfigFingerprint -BoundParameters $PSBoundParameters
+    if (($null -eq $config) -or ($configLoadFingerprint -ne $desiredConfigFingerprint)) {
         Try {
             . Get-RemixerConfig -upperFunctionBoundParameters $PSBoundParameters
         } Catch {
@@ -43,13 +45,17 @@ Function Invoke-InternalizeDownloadedChocoPkg {
     $nuspecVersion = $nuspecDetails[0]
     $nuspecID = $nuspecDetails[1]
 
+    #Both come from the untrusted nuspec and are used in paths and XPath queries below
+    Assert-SafePackageId -PackageId $nuspecID
+    Assert-SafePackageVersion -Version $nuspecVersion
+
     #todo, make this faster, hash table? linq? other?
     [array]$internalizedVersions = $internalizedXMLcontent.SelectSingleNode("//pkg[@id=""$($nuspecID.ToLower())""]").version
 
     if ($internalizedVersions -icontains $nuspecVersion) {
         Write-Verbose "$nuspecID $nuspecVersion is already internalized"
     } elseif ($notImplementedIdsTableLower.ContainsKey($nuspecID.ToLower())) {
-        Write-Warning "$nuspecID $nuspecVersion not implemented. Support has to be added for it, see ADDING_PACKAGES.md"
+        #Write-Warning "$nuspecID $nuspecVersion not implemented. Support has to be added for it, see ADDING_PACKAGES.md"
     } elseif ($config.personal.id -icontains $nuspecID) {
         Write-Verbose "$nuspecID is a custom package"
     } elseif ($packagesXMLcontent.packages.internal.id -icontains $nuspecID) {
@@ -57,8 +63,8 @@ Function Invoke-InternalizeDownloadedChocoPkg {
         #quick and dirty, maybe keep already interal packages in list and process (skip and maybe drop) later
         if ($config.useDropPath -eq "yes" -and $config.dropInternal -eq "yes") {
             Write-Verbose "copying $nuspecID to drop path"
-            if (-not (Test-Path (Join-Path -Path $config.dropPath -ChildPath (Split-Path $nupkgFile -Leaf) ))) {
-                Copy-Item $nupkgFile $config.dropPath
+            if (-not (Test-Path -LiteralPath (Join-Path -Path $config.dropPath -ChildPath (Split-Path $nupkgFile -Leaf) ))) {
+                Copy-Item -LiteralPath $nupkgFile -Destination $config.dropPath
             }
         }
         if ($copyInternal) {
@@ -67,8 +73,8 @@ Function Invoke-InternalizeDownloadedChocoPkg {
             $versionDir = (Join-Path $idDir $nuspecVersion)
             $newpath = (Join-Path $versionDir (Split-Path $nupkgFile -Leaf))
             $null = New-Item -Type Directory $versionDir -ea 0
-            if (-not (Test-Path $newpath)) {
-                Copy-Item $nupkgFile $newpath
+            if (-not (Test-Path -LiteralPath $newpath)) {
+                Copy-Item -LiteralPath $nupkgFile -Destination $newpath
             }
         }
     } elseif ($packagesXMLcontent.packages.implemented.pkg.id -icontains $nuspecID) {
@@ -87,7 +93,8 @@ Function Invoke-InternalizeDownloadedChocoPkg {
 
             $idDir = (Join-Path $config.workDir $nuspecID)
             $versionDir = (Join-Path $idDir $nuspecVersion)
-            $newpath = (Join-Path $versionDir $_.name)
+            $nupkgName = Split-Path $nupkgFile -Leaf
+            $newpath = (Join-Path $versionDir $nupkgName)
             $customXml = $packagesXMLcontent.packages.implemented.pkg | Where-Object id -EQ $nuspecID
             $toolsDir = (Join-Path $versionDir "tools")
 
@@ -106,7 +113,7 @@ Function Invoke-InternalizeDownloadedChocoPkg {
             }
 
             $obj = [PackageInternalizeInfo]::New(
-                $_.name,
+                $nupkgName,
                 $nupkgFile,
                 $nuspecVersion,
                 $nuspecID,
@@ -125,7 +132,7 @@ Function Invoke-InternalizeDownloadedChocoPkg {
             Write-Information "Found $nuspecID $nuspecVersion to internalize" -InformationAction Continue
         }
     } else {
-        Write-Warning "$nuspecID $nuspecVersion is a unknown package ID, ignoring. Support has to be added for it, see ADDING_PACKAGES.md"
+        Write-Warning "$nuspecID $nuspecVersion is an unknown package ID, ignoring. Support has to be added for it, see ADDING_PACKAGES.md"
     }
 
     if ($null -eq $obj) {
@@ -149,14 +156,23 @@ Function Invoke-InternalizeDownloadedChocoPkg {
     Expand-Nupkg -Path $obj.OrigPath -Destination $obj.VersionDir -NoAddFilesElement
 
     # Get tools directory name regardless of case, for case sensitive filesystems
-    $foundToolsDir = (Get-Childitem -Path $obj.VersionDir -Filter "tools")
+    $foundToolsDir = @(Get-Childitem -LiteralPath $obj.VersionDir -Directory | Where-Object Name -EQ "tools") | Select-Object -First 1
     if ($null -ne $foundToolsDir) {
         $obj.toolsDir = $foundToolsDir.FullName
     # If install script is put in a different folder, use that as the tools directory.
     } else {
         # Already checked we have a install script above, if not, already skipped
-        $installScriptPath = Get-Childitem -Path $obj.VersionDir -Recurse -Filter "chocolateyInstall.ps1"
+        $installScriptPath = @(Get-Childitem -LiteralPath $obj.VersionDir -Recurse -File -Filter "chocolateyInstall.ps1") |
+            Sort-Object { ($_.FullName -split '[/\\]').Count } | Select-Object -First 1
+        if ($null -eq $installScriptPath) {
+            Throw "Could not find chocolateyInstall.ps1 in $($obj.VersionDir)"
+        }
         $obj.toolsDir = Split-Path -Path $installScriptPath.FullName
+    }
+
+    #functionName comes from packages.xml, only ever call one of the package converter functions
+    if (($obj.functionName -notlike 'Convert-*') -or ($null -eq (Get-Command -Name $obj.functionName -CommandType Function -EA 0))) {
+        Throw "Converter function '$($obj.functionName)' for $($obj.nuspecID) is not defined"
     }
 
     $failed = $false
@@ -175,7 +191,7 @@ Function Invoke-InternalizeDownloadedChocoPkg {
 
     if (!($failed)) {
         Write-UnzippedInstallScript -installScriptMod $obj.installScriptMod -toolsDir $obj.toolsDir
-        $nuspecPath = (Get-ChildItem $obj.VersionDir -Filter "*.nuspec").fullname
+        $nuspecPath = Get-TopLevelNuspecPath -Directory $obj.VersionDir -NuspecID $obj.nuspecID
         Add-NuspecFilesElement -nuspecPath $nuspecPath
         Format-NuspecForValidation -nuspecPath $nuspecPath
 
@@ -212,14 +228,18 @@ Function Invoke-InternalizeDownloadedChocoPkg {
 
     if (($obj.status -eq "internalized") -and (!($noSave))) {
         if ($config.useDropPath -eq "yes") {
-            Write-Verbose "coping $($obj.nuspecID) to drop path"
-            Copy-Item (Get-ChildItem $obj.versionDir -Filter "*.nupkg").fullname $config.dropPath
+            Write-Verbose "copying $($obj.nuspecID) to drop path"
+            $packedNupkgs = @(Get-ChildItem -LiteralPath $obj.versionDir -File -Filter "*.nupkg")
+            if ($packedNupkgs.Count -eq 0) {
+                Throw "No packed nupkg found in $($obj.versionDir)"
+            }
+            Copy-Item -LiteralPath $packedNupkgs.FullName -Destination $config.dropPath
         }
 
         if ($config.pushPkgs -eq "yes") {
             Write-Information "pushing $($obj.nuspecID)" -InformationAction Continue
             if ($privateRepoType -eq "sleet") {
-                $pushArgs = 'push --force --config ' + $config.sleetConfig + " --source " + $config.sleetPrivateRepoName + " " + $obj.versionDir
+                $pushArgs = Join-ProcessArgument -Argument 'push', '--force', '--verbosity', 'minimal', '--config', $config.sleetConfig, '--source', $config.sleetPrivateRepoName, $obj.versionDir
                 $startProcessArgs = @{
                     FilePath         = "sleet"
                     ArgumentList     = $pushArgs
@@ -231,7 +251,7 @@ Function Invoke-InternalizeDownloadedChocoPkg {
 
                 $pushcode = Start-Process @startProcessArgs
             } else {
-                $pushArgs = 'push -f -r -s ' + $config.pushURL
+                $pushArgs = Join-ProcessArgument -Argument 'push', '-f', '-r', '-s', $config.pushURL
                 $startProcessArgs = @{
                     FilePath         = "choco"
                     ArgumentList     = $pushArgs
@@ -261,3 +281,5 @@ Function Invoke-InternalizeDownloadedChocoPkg {
 
     return [PackageInternalizeResult]::New($obj)
 }
+
+
